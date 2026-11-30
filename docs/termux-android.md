@@ -7,22 +7,33 @@ Prebuilt `android/arm64` (`CGO_ENABLED=0`) binaries are built in GitHub Actions 
 ```bash
 gh run download --repo SklUpp/CLIProxyAPI -n cli-proxy-api-android-arm64
 tar -xzf cli-proxy-api-android-arm64.tar.gz
-chmod +x cli-proxy-api
+install -m 0755 cli-proxy-api "$PREFIX/bin/cli-proxy-api"
 ```
 
-## Recommended `config.yaml`
+## Recommended `config.yaml` (v8)
 
 ```yaml
-host: "127.0.0.1"
-port: 8317
+config-version: 8
 
-# Keep mDNS discovery disabled (default) on Android 11+ where netlink interface
-# enumeration is restricted by SELinux.
-discovery:
-  enabled: false
+server:
+  host: "127.0.0.1"
+  port: 8317
+  # Keep mDNS discovery disabled (default) on Android 11+ where netlink interface
+  # enumeration is restricted by SELinux.
+  discovery:
+    enabled: false
 
-# If another client/agent already performs retries, avoid stacked retry delays:
-request-retry: 0
+access:
+  api-keys:
+    - "sk-local-cliproxy"
+
+routing:
+  retry:
+    # Avoid stacked retries when fronted by another agent/client:
+    request-retry: 0
+
+oauth:
+  auth-dir: "~/.cli-proxy-api/auths"
 ```
 
 ## Long-Running Sessions (`termux-wake-lock`)
@@ -31,7 +42,7 @@ Acquire Termux's wake lock before starting the server so Android does not suspen
 
 ```bash
 termux-wake-lock
-./cli-proxy-api -config config.yaml
+cli-proxy-api -config ~/.cli-proxy-api/config.yaml
 ```
 
 ## Runtime Notes
