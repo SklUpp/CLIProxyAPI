@@ -1,10 +1,11 @@
-//go:build cgo && (linux || darwin || freebsd)
+//go:build cgo && (linux || darwin || freebsd || android)
 
 package pluginhost
 
 /*
 #cgo linux LDFLAGS: -ldl
 #cgo freebsd LDFLAGS: -ldl
+#cgo android LDFLAGS: -ldl
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdlib.h>

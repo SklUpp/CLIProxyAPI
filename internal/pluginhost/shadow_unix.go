@@ -1,10 +1,11 @@
-//go:build cgo && (linux || darwin || freebsd)
+//go:build cgo && (linux || darwin || freebsd || android)
 
 package pluginhost
 
 import (
 	"errors"
 	"os"
+	"runtime"
 	"syscall"
 )
 
@@ -29,6 +30,12 @@ func unlockShadowCoordFile(f *os.File) {
 }
 
 func publishShadowPlugin(tmpPath, targetPath string) error {
+	if runtime.GOOS == "android" {
+		if _, errStat := os.Lstat(targetPath); errStat == nil {
+			return os.ErrExist
+		}
+		return os.Rename(tmpPath, targetPath)
+	}
 	if errLink := os.Link(tmpPath, targetPath); errLink != nil {
 		return errLink
 	}
