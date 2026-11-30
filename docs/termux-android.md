@@ -42,9 +42,10 @@ Acquire Termux's wake lock before starting the server so Android does not suspen
 
 ```bash
 termux-wake-lock
-cli-proxy-api -config ~/.cli-proxy-api/config.yaml
+cli-proxy-api
 ```
 
+`cli-proxy-api` reads `./config.yaml` if present in the working directory, otherwise falls back to `~/.cli-proxy-api/config.yaml` (or pass `-config <path>` explicitly).
 ## Runtime Notes
 
 - **TLS & Temp Dir**: On `GOOS=android`, `internal/androidenv` automatically sets `SSL_CERT_FILE` (`$PREFIX/etc/tls/cert.pem`), `SSL_CERT_DIR` (`/apex/com.android.conscrypt/cacerts`, `/system/etc/security/cacerts`), and writable `TMPDIR` after `.env` is loaded, unless already set.

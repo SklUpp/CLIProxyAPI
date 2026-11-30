@@ -578,7 +578,7 @@ func run() (exitStatus int) {
 			log.Errorf("failed to get working directory: %v", err)
 			return 1
 		}
-		configFilePath = filepath.Join(wd, "config.yaml")
+		configFilePath = resolveDefaultConfigPath(wd)
 		cfg, err = config.LoadConfigOptional(configFilePath, isCloudDeploy)
 	}
 	if err != nil {
@@ -869,6 +869,20 @@ func pluginBootstrapConfigPath(args []string, defaultPath string) string {
 	return defaultPluginBootstrapConfigPath(defaultPath)
 }
 
+func resolveDefaultConfigPath(wd string) string {
+	localPath := filepath.Join(wd, "config.yaml")
+	if _, err := os.Stat(localPath); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return localPath
+	}
+	if homeDir, err := os.UserHomeDir(); err == nil && homeDir != "" {
+		userPath := filepath.Join(homeDir, ".cli-proxy-api", "config.yaml")
+		if _, err := os.Stat(userPath); err == nil {
+			return userPath
+		}
+	}
+	return localPath
+}
+
 func defaultPluginBootstrapConfigPath(defaultPath string) string {
 	if strings.TrimSpace(defaultPath) != "" {
 		return defaultPath
@@ -877,7 +891,7 @@ func defaultPluginBootstrapConfigPath(defaultPath string) string {
 	if errGetwd != nil {
 		return "config.yaml"
 	}
-	return filepath.Join(wd, "config.yaml")
+	return resolveDefaultConfigPath(wd)
 }
 
 func loadPluginBootstrapConfig(path string) *config.Config {
