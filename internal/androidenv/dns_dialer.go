@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"sync"
 )
 
@@ -15,6 +16,7 @@ type failoverDialer struct {
 	idx     int
 	gen     uint64
 	dial    dialFunc
+	onFail  func()
 }
 
 func newFailoverDialer(servers []string, dial dialFunc) *failoverDialer {
@@ -30,10 +32,13 @@ func newFailoverDialer(servers []string, dial dialFunc) *failoverDialer {
 
 func (f *failoverDialer) setServers(servers []string) {
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	if slices.Equal(f.servers, servers) {
+		return
+	}
 	f.servers = append([]string(nil), servers...)
 	f.idx = 0
 	f.gen++
-	f.mu.Unlock()
 }
 
 func (f *failoverDialer) stateSnapshot() ([]string, int, uint64) {
@@ -84,12 +89,18 @@ func (f *failoverDialer) commitDialSelection(dialGen uint64, selectedIdx int) ui
 
 func (f *failoverDialer) markFailed(connGen uint64) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if len(f.servers) <= 1 || f.gen != connGen {
+		f.mu.Unlock()
 		return
 	}
 	f.idx = (f.idx + 1) % len(f.servers)
 	f.gen++
+	onFail := f.onFail
+	f.mu.Unlock()
+
+	if onFail != nil {
+		onFail()
+	}
 }
 
 type failoverConn struct {

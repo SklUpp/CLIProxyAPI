@@ -104,8 +104,18 @@ func TestFailoverDialerAdvancesAfterUDPTimeout(t *testing.T) {
 		t.Fatalf("fourth DialContext failed: %v", err)
 	}
 	_ = conn4.Close()
-	if dialed[3] != "192.0.2.1:53" {
-		t.Fatalf("fourth dial after refresh = %s, want 192.0.2.1:53", dialed[3])
+	if dialed[3] != "1.1.1.1:53" {
+		t.Fatalf("fourth dial after unchanged refresh = %s, want 1.1.1.1:53", dialed[3])
+	}
+
+	d.setServers([]string{"192.0.2.9:53", "1.1.1.1:53"})
+	conn5, err := d.DialContext(context.Background(), "udp")
+	if err != nil {
+		t.Fatalf("fifth DialContext failed: %v", err)
+	}
+	_ = conn5.Close()
+	if dialed[4] != "192.0.2.9:53" {
+		t.Fatalf("fifth dial after changed list = %s, want 192.0.2.9:53", dialed[4])
 	}
 }
 

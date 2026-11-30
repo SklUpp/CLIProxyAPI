@@ -16,13 +16,12 @@ import (
 const (
 	termuxResolvConf = "/data/data/com.termux/files/usr/etc/resolv.conf"
 	systemResolvConf = "/etc/resolv.conf"
-	dnsCacheTTL      = 30 * time.Second
 	getpropTimeout   = 500 * time.Millisecond
 )
 
 var (
 	configureOnce sync.Once
-	dnsCache      = &nameserverCache{dialer: newFailoverDialer(nil, nil)}
+	dnsCache      *nameserverCache
 )
 
 var fallbackDNS = []string{
@@ -61,60 +60,29 @@ func configureAndroid() {
 		return
 	}
 
+	dnsCache = newNameserverCache(
+		func() []string { return readResolvNameservers(prefix) },
+		readGetpropNameservers,
+		fallbackDNS,
+	)
+
 	net.DefaultResolver.PreferGo = true
 	net.DefaultResolver.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return dnsCache.dial(ctx, network, prefix)
+		return dnsCache.dial(ctx, network)
 	}
 }
 
-type nameserverCache struct {
-	mu     sync.Mutex
-	expiry time.Time
-	dialer *failoverDialer
-}
-
-func (c *nameserverCache) dial(ctx context.Context, network, prefix string) (net.Conn, error) {
-	c.refreshIfExpired(prefix)
-	return c.dialer.DialContext(ctx, network)
-}
-
-func (c *nameserverCache) refreshIfExpired(prefix string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	now := time.Now()
-	if !c.expiry.IsZero() && now.Before(c.expiry) {
-		return
-	}
-
-	c.dialer.setServers(resolveNameservers(prefix))
-	c.expiry = now.Add(dnsCacheTTL)
-}
-
-func resolveNameservers(prefix string) []string {
-	seen := make(map[string]struct{})
-	out := make([]string, 0, 8)
-
-	add := func(servers ...string) {
-		for _, server := range servers {
-			if server == "" {
-				continue
-			}
-			if _, ok := seen[server]; ok {
-				continue
-			}
-			seen[server] = struct{}{}
-			out = append(out, server)
-		}
-	}
-
+func readResolvNameservers(prefix string) []string {
+	var prefixServers []string
 	if prefix != "" {
-		add(ParseResolvConf(readFileString(filepath.Join(prefix, "etc", "resolv.conf")))...)
+		prefixServers = ParseResolvConf(readFileString(filepath.Join(prefix, "etc", "resolv.conf")))
 	}
-	add(ParseResolvConf(readFileString(termuxResolvConf))...)
-	add(ParseGetpropDNS(runGetprop("net.dns1"), runGetprop("net.dns2"))...)
-	add(fallbackDNS...)
-	return out
+	termuxServers := ParseResolvConf(readFileString(termuxResolvConf))
+	return mergeNameservers(prefixServers, termuxServers)
+}
+
+func readGetpropNameservers() []string {
+	return ParseGetpropDNS(runGetprop("net.dns1"), runGetprop("net.dns2"))
 }
 
 func runGetprop(key string) string {
