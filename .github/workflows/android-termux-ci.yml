@@ -22,12 +22,6 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Refresh models catalog
-        run: bash .github/scripts/refresh-model-catalogs.sh
-
-      - name: Test androidenv, browser, config, and pluginhost
-        run: go test ./internal/androidenv/... ./internal/browser/... ./internal/config/... ./internal/pluginhost/...
-
       - name: Resolve Android NDK clang
         run: |
           ndk_root="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
@@ -41,50 +35,64 @@ jobs:
           fi
           echo "ANDROID_CC=$cc_bin" >> "$GITHUB_ENV"
 
+      - name: Build Android out-of-process plugin shim
+        run: |
+          "$ANDROID_CC" -std=c11 -Os -Wall -Wextra -Werror -pthread -ldl -s \
+            -o internal/pluginhost/plugin_shim_android_arm64 \
+            internal/pluginhost/shim/plugin_shim_android.c
+
+      - name: Refresh models catalog
+        run: bash .github/scripts/refresh-model-catalogs.sh
+
+      - name: Test androidenv, browser, config, and pluginhost
+        run: go test ./internal/androidenv/... ./internal/browser/... ./internal/config/... ./internal/pluginhost/...
+
       - name: Vet Android-adapted packages
         env:
           GOOS: android
           GOARCH: arm64
-          CGO_ENABLED: "1"
+          CGO_ENABLED: "0"
         run: |
-          CC="$ANDROID_CC" go vet ./cmd/server ./internal/androidenv/... ./internal/browser/... ./internal/config/... ./internal/tui/...
-          CC="$ANDROID_CC" go vet -copylocks=false ./internal/pluginhost/...
+          go vet ./cmd/server ./internal/androidenv/... ./internal/browser/... ./internal/config/... ./internal/tui/...
+          go vet -copylocks=false ./internal/pluginhost/...
 
-      - name: Build Android arm64 binary (CGO plugins enabled)
+      - name: Build Android arm64 binary (out-of-process plugins enabled)
         run: |
           mkdir -p dist/android-arm64
-          CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$ANDROID_CC" go build \
+          CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build \
             -buildvcs=false \
             -ldflags="-s -w -checklinkname=0 -X main.Version=ci-${GITHUB_SHA::7} -X main.Commit=${GITHUB_SHA::7} -X main.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             -o dist/android-arm64/cli-proxy-api \
             ./cmd/server/
 
-      - name: Verify ELF header
+      - name: Verify ELF headers (main binary + embedded plugin shim)
         run: |
-          readelf -h dist/android-arm64/cli-proxy-api
-          machine="$(readelf -h dist/android-arm64/cli-proxy-api | awk -F: '/Machine:/ {gsub(/^[ \t]+/, "", $2); print $2}')"
-          case "$machine" in
-            AArch64|ARM\ aarch64) ;;
-            *)
-              echo "unexpected Machine: $machine" >&2
-              exit 1
-              ;;
-          esac
-          interp="$(readelf -l dist/android-arm64/cli-proxy-api | sed -n 's/.*\[Requesting program interpreter: \(.*\)\]/\1/p')"
-          if [[ -n "$interp" && "$interp" != "/system/bin/linker64" ]]; then
-            echo "unexpected program interpreter: $interp" >&2
-            exit 1
-          fi
-          readelf -d dist/android-arm64/cli-proxy-api || true
-          while IFS= read -r lib; do
-            case "$lib" in
-              libc.so|libdl.so|libm.so|liblog.so) ;;
+          for bin in dist/android-arm64/cli-proxy-api internal/pluginhost/plugin_shim_android_arm64; do
+            readelf -h "$bin"
+            machine="$(readelf -h "$bin" | awk -F: '/Machine:/ {gsub(/^[ \t]+/, "", $2); print $2}')"
+            case "$machine" in
+              AArch64|ARM\ aarch64) ;;
               *)
-                echo "unexpected dynamic library dependency: $lib" >&2
+                echo "unexpected Machine in $bin: $machine" >&2
                 exit 1
                 ;;
             esac
-          done < <(readelf -d dist/android-arm64/cli-proxy-api | sed -n 's/.*(NEEDED).*Shared library: \[\(.*\)\]/\1/p')
+            interp="$(readelf -l "$bin" | sed -n 's/.*\[Requesting program interpreter: \(.*\)\]/\1/p')"
+            if [[ -n "$interp" && "$interp" != "/system/bin/linker64" ]]; then
+              echo "unexpected program interpreter in $bin: $interp" >&2
+              exit 1
+            fi
+            readelf -d "$bin" || true
+            while IFS= read -r lib; do
+              case "$lib" in
+                libc.so|libdl.so|libm.so|liblog.so) ;;
+                *)
+                  echo "unexpected dynamic library dependency in $bin: $lib" >&2
+                  exit 1
+                  ;;
+              esac
+            done < <(readelf -d "$bin" | sed -n 's/.*(NEEDED).*Shared library: \[\(.*\)\]/\1/p')
+          done
 
       - name: Package release tarball
         run: |

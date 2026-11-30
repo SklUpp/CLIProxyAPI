@@ -1,4 +1,4 @@
-//go:build cgo && (linux || darwin || freebsd || android)
+//go:build android || (cgo && (linux || darwin || freebsd))
 
 package pluginhost
 
