@@ -381,8 +381,12 @@ func (u gitCheckoutUpdate) apply(root *os.Root) (installed *gitCheckoutState, er
 	}
 	if u.before == nil {
 		// Unlike rename, link cannot replace a concurrently created file.
-		if errLink := root.Link(temp, u.name); errLink != nil {
+		consumed, errLink := publishGitCheckout(root, temp, u.name)
+		if errLink != nil {
 			return nil, errLink
+		}
+		if consumed {
+			temp = ""
 		}
 	} else {
 		if errCheck := u.check(root); errCheck != nil {

@@ -1,4 +1,4 @@
-//go:build android
+//go:build android && !noplugin
 
 package pluginhost
 
@@ -70,17 +70,18 @@ type androidShimClient struct {
 
 	writeMu sync.Mutex
 
-	mu         sync.Mutex
-	pending    map[uint64]chan androidShimCallResult
-	shutdownCh map[uint64]chan struct{}
-	nextID     atomic.Uint64
-	closed     atomic.Bool
-	closeOnce  sync.Once
-	readerDone chan struct{}
-	readerErr  error
-	readyCh    chan struct{}
-	readyOnce  sync.Once
-	callbackWG sync.WaitGroup
+	mu          sync.Mutex
+	pending     map[uint64]chan androidShimCallResult
+	shutdownCh  map[uint64]chan struct{}
+	nextID      atomic.Uint64
+	closed      atomic.Bool
+	closeOnce   sync.Once
+	cleanupOnce sync.Once
+	readerDone  chan struct{}
+	readerErr   error
+	readyCh     chan struct{}
+	readyOnce   sync.Once
+	callbackWG  sync.WaitGroup
 }
 
 type androidLimitedBuffer struct {
@@ -358,13 +359,6 @@ func (c *androidShimClient) forceKillAndCleanup() {
 	}
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
-		if c.instance != nil {
-			c.instance.closed.Store(true)
-		}
-		if c.host != nil {
-			c.host.closeHostHTTPCallbackInstance(c.pluginID, c.instance)
-			c.host = nil
-		}
 		if c.conn != nil {
 			_ = c.conn.Close()
 		}
@@ -376,12 +370,35 @@ func (c *androidShimClient) forceKillAndCleanup() {
 				<-c.waitDone
 			}
 		}
+		c.cleanupOnExit()
+	})
+}
+
+// cleanupOnExit releases every per-client resource exactly once. It runs both
+// from Shutdown and from readLoop when the subprocess exits unexpectedly, so
+// abandoned clients do not leak the socket, callback registration, shadow
+// plugin, or guard.
+func (c *androidShimClient) cleanupOnExit() {
+	if c == nil {
+		return
+	}
+	c.cleanupOnce.Do(func() {
+		if c.instance != nil {
+			c.instance.closed.Store(true)
+		}
+		if c.host != nil {
+			c.host.closeHostHTTPCallbackInstance(c.pluginID, c.instance)
+		}
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
 		c.failAllPending(errors.New("plugin client is closed"))
 		c.callbackWG.Wait()
 		if c.releaseGuard != nil {
 			c.releaseGuard()
 			c.releaseGuard = nil
 		}
+		removeShadowPlugin(c.tempPath)
 	})
 }
 
@@ -459,13 +476,6 @@ func (c *androidShimClient) Shutdown() {
 	}
 	c.closeOnce.Do(func() {
 		c.closed.Store(true)
-		if c.instance != nil {
-			c.instance.closed.Store(true)
-		}
-		if c.host != nil {
-			c.host.closeHostHTTPCallbackInstance(c.pluginID, c.instance)
-			c.host = nil
-		}
 
 		id := c.nextID.Add(1)
 		ackCh := make(chan struct{})
@@ -473,15 +483,17 @@ func (c *androidShimClient) Shutdown() {
 		c.shutdownCh[id] = ackCh
 		c.mu.Unlock()
 
-		if errSend := c.writeFrame(androidShimMsgShutdownReq, 0, id, "", nil); errSend == nil {
-			timer := time.NewTimer(androidShimShutdownGrace)
-			select {
-			case <-ackCh:
-			case <-c.waitDone:
-			case <-timer.C:
-			}
-			timer.Stop()
+		go func() {
+			_ = c.writeFrame(androidShimMsgShutdownReq, 0, id, "", nil)
+		}()
+
+		timer := time.NewTimer(androidShimShutdownGrace)
+		select {
+		case <-ackCh:
+		case <-c.waitDone:
+		case <-timer.C:
 		}
+		timer.Stop()
 
 		c.mu.Lock()
 		delete(c.shutdownCh, id)
@@ -501,13 +513,7 @@ func (c *androidShimClient) Shutdown() {
 			waitTimer.Stop()
 		}
 		<-c.readerDone
-		c.failAllPending(errors.New("plugin client is closed"))
-		c.callbackWG.Wait()
-		if c.releaseGuard != nil {
-			c.releaseGuard()
-			c.releaseGuard = nil
-		}
-		removeShadowPlugin(c.tempPath)
+		c.cleanupOnExit()
 	})
 }
 
@@ -631,10 +637,11 @@ func (c *androidShimClient) readLoop() {
 		errMsg = fmt.Sprintf("plugin subprocess exited: %v", c.waitErr)
 	}
 	c.failAllPending(errors.New(errMsg))
+	c.cleanupOnExit()
 }
 
 func (c *androidShimClient) handleHostCall(id uint64, method string, payload []byte) {
-	if c.host == nil || c.closed.Load() {
+	if c.closed.Load() || c.host == nil {
 		_ = c.writeFrame(androidShimMsgHostCallResp, 1, id, "", nil)
 		return
 	}

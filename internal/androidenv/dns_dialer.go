@@ -11,12 +11,14 @@ import (
 type dialFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
 type failoverDialer struct {
-	mu      sync.Mutex
-	servers []string
-	idx     int
-	gen     uint64
-	dial    dialFunc
-	onFail  func()
+	mu               sync.Mutex
+	servers          []string
+	primaryCount     int
+	idx              int
+	consecutiveFails int
+	gen              uint64
+	dial             dialFunc
+	onFail           func()
 }
 
 func newFailoverDialer(servers []string, dial dialFunc) *failoverDialer {
@@ -30,14 +32,22 @@ func newFailoverDialer(servers []string, dial dialFunc) *failoverDialer {
 	}
 }
 
-func (f *failoverDialer) setServers(servers []string) {
+func (f *failoverDialer) setServers(servers []string, primaryCount int, reset bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if slices.Equal(f.servers, servers) {
+	if !reset && slices.Equal(f.servers, servers) {
 		return
 	}
 	f.servers = append([]string(nil), servers...)
+	if primaryCount < 0 {
+		primaryCount = 0
+	}
+	if primaryCount > len(f.servers) {
+		primaryCount = len(f.servers)
+	}
+	f.primaryCount = primaryCount
 	f.idx = 0
+	f.consecutiveFails = 0
 	f.gen++
 }
 
@@ -82,6 +92,7 @@ func (f *failoverDialer) commitDialSelection(dialGen uint64, selectedIdx int) ui
 	}
 	if len(f.servers) > 0 && selectedIdx != f.idx {
 		f.idx = selectedIdx
+		f.consecutiveFails = 0
 		f.gen++
 	}
 	return f.gen
@@ -94,6 +105,10 @@ func (f *failoverDialer) markFailed(connGen uint64) {
 		return
 	}
 	f.idx = (f.idx + 1) % len(f.servers)
+	f.consecutiveFails++
+	if f.consecutiveFails >= 2 && f.primaryCount > 0 && f.primaryCount < len(f.servers) && f.idx < f.primaryCount {
+		f.idx = f.primaryCount
+	}
 	f.gen++
 	onFail := f.onFail
 	f.mu.Unlock()
@@ -101,6 +116,14 @@ func (f *failoverDialer) markFailed(connGen uint64) {
 	if onFail != nil {
 		onFail()
 	}
+}
+
+func (f *failoverDialer) markSuccess(connGen uint64) {
+	f.mu.Lock()
+	if f.gen == connGen {
+		f.consecutiveFails = 0
+	}
+	f.mu.Unlock()
 }
 
 type failoverConn struct {
@@ -148,6 +171,7 @@ func (c *failoverConn) Read(b []byte) (int, error) {
 		c.triggerFailover()
 	} else if n > 0 {
 		c.checkTCPDNSHeader(b[:n])
+		c.dialer.markSuccess(c.gen)
 	}
 	return n, err
 }
@@ -178,6 +202,8 @@ func (c *failoverPacketConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if err != nil || isDNSServerFailurePacket(b[:n]) {
 		c.triggerFailover()
+	} else {
+		c.dialer.markSuccess(c.gen)
 	}
 	return n, err
 }
@@ -186,6 +212,8 @@ func (c *failoverPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	n, addr, err := c.pc.ReadFrom(p)
 	if err != nil || isDNSServerFailurePacket(p[:n]) {
 		c.triggerFailover()
+	} else {
+		c.dialer.markSuccess(c.gen)
 	}
 	return n, addr, err
 }

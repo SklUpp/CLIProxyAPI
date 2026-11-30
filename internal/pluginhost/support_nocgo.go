@@ -1,4 +1,4 @@
-//go:build !cgo && !windows && !android
+//go:build !cgo && !windows && (!android || noplugin)
 
 package pluginhost
 

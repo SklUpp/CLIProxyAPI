@@ -1,4 +1,4 @@
-//go:build android && !arm64
+//go:build android && !noplugin && !arm64
 
 package pluginhost
 

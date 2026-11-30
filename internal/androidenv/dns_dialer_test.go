@@ -98,7 +98,7 @@ func TestFailoverDialerAdvancesAfterUDPTimeout(t *testing.T) {
 		t.Fatalf("third dial = %s, want 1.1.1.1:53", dialed[2])
 	}
 
-	d.setServers([]string{"192.0.2.1:53", "1.1.1.1:53"})
+	d.setServers([]string{"192.0.2.1:53", "1.1.1.1:53"}, 0, false)
 	conn4, err := d.DialContext(context.Background(), "udp")
 	if err != nil {
 		t.Fatalf("fourth DialContext failed: %v", err)
@@ -108,7 +108,7 @@ func TestFailoverDialerAdvancesAfterUDPTimeout(t *testing.T) {
 		t.Fatalf("fourth dial after unchanged refresh = %s, want 1.1.1.1:53", dialed[3])
 	}
 
-	d.setServers([]string{"192.0.2.9:53", "1.1.1.1:53"})
+	d.setServers([]string{"192.0.2.9:53", "1.1.1.1:53"}, 0, false)
 	conn5, err := d.DialContext(context.Background(), "udp")
 	if err != nil {
 		t.Fatalf("fifth DialContext failed: %v", err)
@@ -531,5 +531,44 @@ func TestFailoverResolverAdvancesAfterTruncatedUDPAndTCPServFail(t *testing.T) {
 	}
 	if len(addrs) != 1 || addrs[0] != "127.0.0.44" {
 		t.Fatalf("LookupHost = %v, want [127.0.0.44]", addrs)
+	}
+}
+
+func TestFailoverDialerReachesFallbackWithinFourAttempts(t *testing.T) {
+	t.Parallel()
+
+	primaries := []string{
+		"192.0.2.1:53", "192.0.2.2:53",
+		"192.0.2.3:53", "192.0.2.4:53",
+	}
+	fallback := "8.8.8.8:53"
+
+	var dialed []string
+	d := newFailoverDialer(nil, func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		if addr == fallback {
+			return &stubConn{data: []byte("ok")}, nil
+		}
+		return &stubConn{readErr: os.ErrDeadlineExceeded}, nil
+	})
+	servers := append(append([]string(nil), primaries...), fallback)
+	d.setServers(servers, len(primaries), false)
+
+	buf := make([]byte, 8)
+	reachedAt := -1
+	for attempt := 1; attempt <= 4; attempt++ {
+		conn, err := d.DialContext(context.Background(), "udp")
+		if err != nil {
+			t.Fatalf("attempt %d dial failed: %v", attempt, err)
+		}
+		_, _ = conn.Read(buf)
+		_ = conn.Close()
+		if reachedAt < 0 && dialed[len(dialed)-1] == fallback {
+			reachedAt = attempt
+		}
+	}
+
+	if reachedAt < 0 || reachedAt > 4 {
+		t.Fatalf("dialed = %v, want fallback %s reached within 4 attempts", dialed, fallback)
 	}
 }

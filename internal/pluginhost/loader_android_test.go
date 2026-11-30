@@ -1,4 +1,4 @@
-//go:build android
+//go:build android && !noplugin
 
 package pluginhost
 
@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func buildAndroidTestGoPlugin(t *testing.T, version int, outPath string) {
@@ -209,5 +210,185 @@ func TestAndroidShimHostCallbackAndInvalidLibrary(t *testing.T) {
 	}
 	if _, errBad := loader.Open(pluginFile{ID: "bad", Path: badPath, Version: "1"}, host); errBad == nil || !strings.Contains(errBad.Error(), "dlopen") {
 		t.Fatalf("Open(bad.so) error = %v, want dlopen error", errBad)
+	}
+}
+
+func buildAndroidProtocolTestPlugin(t *testing.T, outPath string) {
+	t.Helper()
+	ccTool := ""
+	for _, candidate := range []string{os.Getenv("CC"), "aarch64-linux-android-clang", "clang", "cc"} {
+		if candidate == "" {
+			continue
+		}
+		if resolved, errLook := exec.LookPath(candidate); errLook == nil {
+			ccTool = resolved
+			break
+		}
+	}
+	if ccTool == "" {
+		t.Skip("C compiler unavailable for android shim protocol test")
+	}
+
+	srcPath := filepath.Join(t.TempDir(), "protocol_plugin.c")
+	src := `
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef struct { void* ptr; size_t len; } cliproxy_buffer;
+typedef int (*host_call_fn)(void*, const char*, const uint8_t*, size_t, cliproxy_buffer*);
+typedef void (*host_free_fn)(void*, size_t);
+typedef struct {
+	uint32_t abi_version;
+	void* host_ctx;
+	host_call_fn call;
+	host_free_fn free_buffer;
+} cliproxy_host_api;
+typedef int (*plug_call_fn)(const char*, const uint8_t*, size_t, cliproxy_buffer*);
+typedef void (*plug_free_fn)(void*, size_t);
+typedef void (*plug_shutdown_fn)(void);
+typedef struct {
+	uint32_t abi_version;
+	plug_call_fn call;
+	plug_free_fn free_buffer;
+	plug_shutdown_fn shutdown;
+} cliproxy_plugin_api;
+
+static int plug_call(const char* method, const uint8_t* req, size_t req_len, cliproxy_buffer* resp) {
+	(void)req;
+	(void)req_len;
+	if (strcmp(method, "test.exit") == 0) {
+		_exit(7);
+	}
+	if (strcmp(method, "test.huge") == 0) {
+		resp->ptr = malloc(1);
+		resp->len = (size_t)128 * 1024 * 1024 + 1;
+		return 0;
+	}
+	if (strcmp(method, "test.sleep") == 0) {
+		struct timespec ts;
+		ts.tv_sec = 0;
+		ts.tv_nsec = 300000000L;
+		nanosleep(&ts, NULL);
+	}
+	const char* ok = "ok";
+	resp->len = strlen(ok);
+	resp->ptr = malloc(resp->len);
+	memcpy(resp->ptr, ok, resp->len);
+	return 0;
+}
+
+static void plug_free(void* ptr, size_t len) {
+	(void)len;
+	free(ptr);
+}
+
+int cliproxy_plugin_init(const cliproxy_host_api* host, cliproxy_plugin_api* plug) {
+	(void)host;
+	plug->abi_version = 1;
+	plug->call = plug_call;
+	plug->free_buffer = plug_free;
+	plug->shutdown = NULL;
+	return 0;
+}
+`
+	if errWrite := os.WriteFile(srcPath, []byte(src), 0o600); errWrite != nil {
+		t.Fatalf("write C protocol test plugin: %v", errWrite)
+	}
+	cmd := exec.Command(ccTool, "-shared", "-fPIC", "-o", outPath, srcPath)
+	if output, errBuild := cmd.CombinedOutput(); errBuild != nil {
+		t.Fatalf("compile C protocol test plugin: %v\n%s", errBuild, output)
+	}
+}
+
+func TestAndroidShimUnexpectedExitCleansUp(t *testing.T) {
+	dir := t.TempDir()
+	pluginPath := filepath.Join(dir, "crash.so")
+	buildAndroidProtocolTestPlugin(t, pluginPath)
+
+	host := New()
+	loader := androidShimLoader{}
+	client, errOpen := loader.Open(pluginFile{ID: "crash", Path: pluginPath, Version: "1"}, host)
+	if errOpen != nil {
+		t.Fatalf("Open() crash.so error = %v", errOpen)
+	}
+	shimClient, okClient := client.(*androidShimClient)
+	if !okClient {
+		t.Fatalf("Open() client type = %T, want *androidShimClient", client)
+	}
+	instance := shimClient.instance
+	tempPath := shimClient.tempPath
+
+	if _, errCall := client.Call(context.Background(), "test.exit", nil); errCall == nil {
+		t.Fatal("Call(test.exit) succeeded after shim crash, want error")
+	}
+
+	// No Shutdown() call: readLoop must release the shadow file and callback
+	// instance on unexpected subprocess exit.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		_, errStat := os.Stat(tempPath)
+		shadowGone := os.IsNotExist(errStat)
+		if instance != nil && instance.closed.Load() && shadowGone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("unexpected-exit cleanup incomplete: instanceClosed=%v shadowGone=%v (stat err=%v)",
+				instance != nil && instance.closed.Load(), shadowGone, errStat)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, errClosed := client.Call(context.Background(), "test.marker", nil); errClosed == nil {
+		t.Fatal("Call() after unexpected exit succeeded, want error")
+	}
+}
+
+func TestAndroidShimOversizedAndCanceledCallSafety(t *testing.T) {
+	dir := t.TempDir()
+	pluginPath := filepath.Join(dir, "protocol.so")
+	buildAndroidProtocolTestPlugin(t, pluginPath)
+
+	host := New()
+	loader := androidShimLoader{}
+	client, errOpen := loader.Open(pluginFile{ID: "protocol", Path: pluginPath, Version: "1"}, host)
+	if errOpen != nil {
+		t.Fatalf("Open() protocol.so error = %v", errOpen)
+	}
+	defer client.Shutdown()
+
+	resp, errCall := client.Call(context.Background(), "test.huge", nil)
+	if errCall == nil {
+		t.Fatalf("Call(test.huge) = %q, want oversized response error", resp)
+	}
+	if !strings.Contains(errCall.Error(), "plugin response exceeds maximum frame size") {
+		t.Fatalf("Call(test.huge) error = %v, want frame size error", errCall)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	respSleep, errSleep := client.Call(ctx, "test.sleep", nil)
+	if errSleep == nil {
+		t.Fatalf("Call(test.sleep) = %q, want canceled error", respSleep)
+	}
+	if !strings.Contains(errSleep.Error(), context.Canceled.Error()) {
+		t.Fatalf("Call(test.sleep) error = %v, want context.Canceled", errSleep)
+	}
+
+	shutdownDone := make(chan struct{})
+	go func() {
+		client.Shutdown()
+		close(shutdownDone)
+	}()
+	select {
+	case <-shutdownDone:
+	case <-time.After(20 * time.Second):
+		t.Fatal("Shutdown() blocked after canceled call")
+	}
+
+	respAfter, errAfter := client.Call(context.Background(), "test.marker", nil)
+	if errAfter == nil {
+		t.Fatalf("Call() after Shutdown = %q, want error", respAfter)
 	}
 }

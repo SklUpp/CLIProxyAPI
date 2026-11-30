@@ -72,12 +72,14 @@ func (c *nameserverCache) refreshIfExpired() {
 
 	now := c.now()
 	changed := false
+	ifaceChanged := false
 
 	if c.ifaceFingerprint != nil {
 		if fp := c.ifaceFingerprint(); fp != "" {
 			if c.lastIfaceFP != "" && fp != c.lastIfaceFP {
 				c.resolvExpiry = time.Time{}
 				c.getpropExpiry = time.Time{}
+				ifaceChanged = true
 			}
 			c.lastIfaceFP = fp
 		}
@@ -102,11 +104,31 @@ func (c *nameserverCache) refreshIfExpired() {
 		changed = true
 	}
 
-	if !changed {
+	if !changed && !ifaceChanged {
 		return
 	}
 
-	c.dialer.setServers(mergeNameservers(c.resolvServers, c.getpropServers, c.fallback))
+	servers, primaryCount := mergeNameserversWithFallback(c.resolvServers, c.getpropServers, c.fallback)
+	c.dialer.setServers(servers, primaryCount, ifaceChanged)
+}
+
+// mergeNameserversWithFallback merges primary server groups ahead of fallback
+// servers and reports how many leading entries came from the primary groups.
+func mergeNameserversWithFallback(first, second, fallback []string) ([]string, int) {
+	primary := mergeNameservers(first, second)
+	primarySet := make(map[string]struct{}, len(primary))
+	for _, server := range primary {
+		primarySet[server] = struct{}{}
+	}
+	servers := mergeNameservers(primary, fallback)
+	primaryCount := 0
+	for _, server := range servers {
+		if _, ok := primarySet[server]; !ok {
+			break
+		}
+		primaryCount++
+	}
+	return servers, primaryCount
 }
 
 func mergeNameservers(groups ...[]string) []string {

@@ -15,14 +15,21 @@ func openBrowser(url string) error {
 	case "windows":
 		return exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
 	case "android":
+		start := func(cmd *exec.Cmd) error {
+			if errStart := cmd.Start(); errStart != nil {
+				return errStart
+			}
+			go func() { _ = cmd.Wait() }()
+			return nil
+		}
 		if bin, err := exec.LookPath("termux-open-url"); err == nil {
-			return exec.Command(bin, url).Start()
+			return start(exec.Command(bin, url))
 		}
 		if bin, err := exec.LookPath("am"); err == nil {
-			return exec.Command(bin, "start", "-a", "android.intent.action.VIEW", "-d", url).Start()
+			return start(exec.Command(bin, "start", "-a", "android.intent.action.VIEW", "-d", url))
 		}
 		if bin, err := exec.LookPath("xdg-open"); err == nil {
-			return exec.Command(bin, url).Start()
+			return start(exec.Command(bin, url))
 		}
 		return exec.ErrNotFound
 	default:

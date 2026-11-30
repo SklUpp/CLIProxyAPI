@@ -30,7 +30,7 @@ func TestFailoverDialerSetServersPreservesIdxWhenUnchanged(t *testing.T) {
 	_ = conn1.Close()
 
 	// Refresh with identical servers must keep idx pointing at 1.1.1.1:53.
-	d.setServers([]string{"192.0.2.1:53", "1.1.1.1:53"})
+	d.setServers([]string{"192.0.2.1:53", "1.1.1.1:53"}, 0, false)
 
 	conn2, err := d.DialContext(context.Background(), "udp")
 	if err != nil {
@@ -130,10 +130,36 @@ func TestNameserverCacheInvalidatesOnInterfaceChange(t *testing.T) {
 		t.Fatalf("same interface calls = (%d,%d), want (1,1)", resolvCalls, getpropCalls)
 	}
 
+	// Simulate failover having advanced off the first server.
+	c.dialer.mu.Lock()
+	c.dialer.idx = 1
+	c.dialer.consecutiveFails = 1
+	genBefore := c.dialer.gen
+	c.dialer.mu.Unlock()
+	serversBefore, _, _ := c.dialer.stateSnapshot()
+
+	// Interface change must reset selection even though the merged server
+	// list is identical to the previous one.
 	fp = "172.16.0.2/16"
 	now = now.Add(1 * time.Second)
 	c.refreshIfExpired()
 	if resolvCalls != 2 || getpropCalls != 2 {
 		t.Fatalf("after interface change calls = (%d,%d), want (2,2)", resolvCalls, getpropCalls)
+	}
+	serversAfter, idx, genAfter := c.dialer.stateSnapshot()
+	if !slices.Equal(serversBefore, serversAfter) {
+		t.Fatalf("servers = %v, want unchanged %v", serversAfter, serversBefore)
+	}
+	if idx != 0 {
+		t.Fatalf("after interface change idx = %d, want 0", idx)
+	}
+	if genAfter == genBefore {
+		t.Fatalf("after interface change gen = %d, want increment", genAfter)
+	}
+	c.dialer.mu.Lock()
+	fails := c.dialer.consecutiveFails
+	c.dialer.mu.Unlock()
+	if fails != 0 {
+		t.Fatalf("after interface change consecutiveFails = %d, want 0", fails)
 	}
 }

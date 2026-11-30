@@ -87,6 +87,54 @@ func TestConfigFileCreateAndRemoveRequireMatchingSnapshot(t *testing.T) {
 	}
 }
 
+func TestConfigFileLinkRefusesExistingDestination(t *testing.T) {
+	for _, rooted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rooted=%v", rooted), func(t *testing.T) {
+			dir := t.TempDir()
+			fullPath := filepath.Join(dir, "config.yaml")
+			location := configFileLocation{path: fullPath}
+			if rooted {
+				root, errRoot := os.OpenRoot(dir)
+				if errRoot != nil {
+					t.Fatal(errRoot)
+				}
+				defer func() {
+					if errClose := root.Close(); errClose != nil {
+						t.Errorf("close root: %v", errClose)
+					}
+				}()
+				location = configFileLocation{root: root, path: "config.yaml"}
+			}
+			const existing = "port: 1\n"
+			if errWrite := os.WriteFile(fullPath, []byte(existing), 0o600); errWrite != nil {
+				t.Fatal(errWrite)
+			}
+			file, name, errTemp := location.createTemp()
+			if errTemp != nil {
+				t.Fatal(errTemp)
+			}
+			defer func() {
+				if errRemove := location.remove(name); errRemove != nil && !errors.Is(errRemove, os.ErrNotExist) {
+					t.Errorf("remove temp file: %v", errRemove)
+				}
+			}()
+			if _, errWrite := file.WriteString("port: 2\n"); errWrite != nil {
+				t.Fatal(errWrite)
+			}
+			if errClose := file.Close(); errClose != nil {
+				t.Fatal(errClose)
+			}
+			if errLink := location.link(name); !errors.Is(errLink, os.ErrExist) {
+				t.Fatalf("link onto existing destination: %v", errLink)
+			}
+			data, errRead := os.ReadFile(fullPath)
+			if errRead != nil || string(data) != existing {
+				t.Fatalf("link overwrote destination: %q, %v", data, errRead)
+			}
+		})
+	}
+}
+
 func TestConfigFileRollbackRestoresCompleteSnapshot(t *testing.T) {
 	for _, data := range []string{"x", "larger than the initial contents"} {
 		t.Run(data, func(t *testing.T) {

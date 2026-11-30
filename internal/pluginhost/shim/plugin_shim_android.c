@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -10,12 +11,14 @@
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #define CLIPROXY_ABI_VERSION 1U
 #define HEADER_SIZE 24U
 #define MAX_METHOD_LEN (64U * 1024U)
 #define MAX_PAYLOAD_LEN (128U * 1024U * 1024U)
+#define SHUTDOWN_CALL_WAIT_SEC 15
 
 enum {
 	MSG_READY = 1,
@@ -80,6 +83,35 @@ static pending_host_call* g_pending_head = NULL;
 static int g_sock_closed = 0;
 static atomic_int g_shutting_down = 0;
 static atomic_uint_fast64_t g_next_host_call_id = 1;
+static pthread_mutex_t g_calls_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_calls_cond = PTHREAD_COND_INITIALIZER;
+static int g_active_calls = 0;
+
+static void calls_begin(void) {
+	pthread_mutex_lock(&g_calls_mu);
+	g_active_calls++;
+	pthread_mutex_unlock(&g_calls_mu);
+}
+
+static void calls_end(void) {
+	pthread_mutex_lock(&g_calls_mu);
+	g_active_calls--;
+	pthread_cond_broadcast(&g_calls_cond);
+	pthread_mutex_unlock(&g_calls_mu);
+}
+
+static void calls_wait_idle(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	ts.tv_sec += SHUTDOWN_CALL_WAIT_SEC;
+	pthread_mutex_lock(&g_calls_mu);
+	while (g_active_calls > 0) {
+		if (pthread_cond_timedwait(&g_calls_cond, &g_calls_mu, &ts) == ETIMEDOUT) {
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_calls_mu);
+}
 
 static void put_u32(uint8_t* b, uint32_t v) {
 	b[0] = (uint8_t)(v & 0xffU);
@@ -279,26 +311,33 @@ static void* plugin_call_worker(void* arg) {
 
 	uint8_t* out_copy = NULL;
 	uint32_t out_len = 0;
-	if (resp.ptr != NULL && resp.len > 0 && resp.len <= MAX_PAYLOAD_LEN) {
-		out_len = (uint32_t)resp.len;
-		out_copy = (uint8_t*)malloc(out_len);
-		if (out_copy != NULL) {
-			memcpy(out_copy, resp.ptr, out_len);
-		} else {
-			out_len = 0;
-			rc = 1;
+	if (resp.ptr != NULL && resp.len > MAX_PAYLOAD_LEN) {
+		rc = 1;
+		static const char over_msg[] = "plugin response exceeds maximum frame size";
+		(void)send_frame(MSG_PLUGIN_CALL_RESP, (int32_t)rc, task->id, NULL, 0,
+		                 (const uint8_t*)over_msg, (uint32_t)(sizeof(over_msg) - 1));
+	} else {
+		if (resp.ptr != NULL && resp.len > 0 && resp.len <= MAX_PAYLOAD_LEN) {
+			out_len = (uint32_t)resp.len;
+			out_copy = (uint8_t*)malloc(out_len);
+			if (out_copy != NULL) {
+				memcpy(out_copy, resp.ptr, out_len);
+			} else {
+				out_len = 0;
+				rc = 1;
+			}
 		}
+		(void)send_frame(MSG_PLUGIN_CALL_RESP, (int32_t)rc, task->id, NULL, 0, out_copy, out_len);
 	}
 	if (resp.ptr != NULL && g_plugin_api.free_buffer != NULL) {
 		g_plugin_api.free_buffer(resp.ptr, resp.len);
 	}
 
-	(void)send_frame(MSG_PLUGIN_CALL_RESP, (int32_t)rc, task->id, NULL, 0, out_copy, out_len);
-
 	free(out_copy);
 	free(task->method);
 	free(task->payload);
 	free(task);
+	calls_end();
 	return NULL;
 }
 
@@ -307,6 +346,7 @@ static void* shutdown_worker(void* arg) {
 	uint64_t id = *id_ptr;
 	free(id_ptr);
 
+	calls_wait_idle();
 	if (g_plugin_api.shutdown != NULL) {
 		g_plugin_api.shutdown();
 	}
@@ -328,6 +368,7 @@ static void spawn_detached(void* (*fn)(void*), void* arg) {
 			free(task->method);
 			free(task->payload);
 			free(task);
+			calls_end();
 		} else if (fn == shutdown_worker) {
 			uint64_t* id_ptr = (uint64_t*)arg;
 			uint64_t id = *id_ptr;
@@ -393,6 +434,7 @@ static void* reader_loop(void* arg) {
 			task->method = method;
 			task->payload = payload;
 			task->payload_len = payload_len;
+			calls_begin();
 			spawn_detached(plugin_call_worker, task);
 		} else if (kind == MSG_HOST_CALL_RESP) {
 			free(method);
@@ -460,6 +502,7 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "invalid socket fd: %d\n", g_sock_fd);
 		return 1;
 	}
+	fcntl(g_sock_fd, F_SETFD, FD_CLOEXEC);
 
 	signal(SIGPIPE, SIG_IGN);
 	prctl(PR_SET_PDEATHSIG, SIGTERM);
