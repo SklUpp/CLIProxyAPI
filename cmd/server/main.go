@@ -18,6 +18,7 @@ import (
 
 	"github.com/joho/godotenv"
 	configaccess "github.com/router-for-me/CLIProxyAPI/v8/internal/access/config_access"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/androidenv"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/buildinfo"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/cmd"
@@ -274,6 +275,7 @@ func run() (exitStatus int) {
 			log.WithError(errLoad).Warn("failed to load .env file")
 		}
 	}
+	androidenv.Configure()
 
 	lookupEnv := func(keys ...string) (string, bool) {
 		for _, key := range keys {

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
@@ -245,7 +244,7 @@ func (m keysTabModel) Update(msg tea.Msg) (keysTabModel, tea.Cmd) {
 			// Copy selected key to clipboard
 			if m.cursor < len(m.keys) {
 				key := m.keys[m.cursor]
-				if err := clipboard.WriteAll(key); err != nil {
+				if err := writeClipboard(key); err != nil {
 					m.status = errorStyle.Render(T("copy_failed") + ": " + err.Error())
 				} else {
 					m.status = successStyle.Render(T("copied"))

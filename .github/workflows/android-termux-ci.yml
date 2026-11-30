@@ -1,0 +1,73 @@
+name: android-termux-ci
+
+on:
+  push:
+    branches: [main, 'feat/**', 'fix/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Refresh models catalog
+        run: bash .github/scripts/refresh-model-catalogs.sh
+
+      - name: Test androidenv and browser
+        run: go test -v ./internal/androidenv/... ./internal/browser/...
+
+      - name: Vet for Android arm64
+        env:
+          GOOS: android
+          GOARCH: arm64
+          CGO_ENABLED: 0
+        run: go vet ./cmd/server ./internal/... ./sdk/...
+
+      - name: Build Android arm64 binary
+        run: |
+          mkdir -p dist/android-arm64
+          CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build \
+            -buildvcs=false \
+            -ldflags="-s -w -X main.Version=ci-${GITHUB_SHA::7} -X main.Commit=${GITHUB_SHA::7} -X main.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            -o dist/android-arm64/cli-proxy-api \
+            ./cmd/server/
+
+      - name: Verify ELF header
+        run: |
+          readelf -h dist/android-arm64/cli-proxy-api
+          machine="$(readelf -h dist/android-arm64/cli-proxy-api | awk -F: '/Machine:/ {gsub(/^[ \t]+/, "", $2); print $2}')"
+          case "$machine" in
+            AArch64|ARM\ aarch64) ;;
+            *)
+              echo "unexpected Machine: $machine" >&2
+              exit 1
+              ;;
+          esac
+          if readelf -l dist/android-arm64/cli-proxy-api | grep -E '\[Requesting program interpreter:'; then
+            echo "dynamic interpreter present; expected static binary" >&2
+            exit 1
+          fi
+
+      - name: Package release tarball
+        run: |
+          cp LICENSE README.md config.example.yaml dist/android-arm64/
+          tar -C dist/android-arm64 -czf dist/cli-proxy-api-android-arm64.tar.gz \
+            cli-proxy-api LICENSE README.md config.example.yaml
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-proxy-api-android-arm64
+          path: dist/cli-proxy-api-android-arm64.tar.gz
