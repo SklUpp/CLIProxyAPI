@@ -542,9 +542,15 @@ jobs:
             -ldflags="-s -w -checklinkname=0 -X main.Version=${RELEASE_VERSION} -X main.Commit=${COMMIT} -X main.BuildDate=${BUILD_DATE}" \
             -o "$archive_dir/cli-proxy-api" ./cmd/server/
 
-          if readelf -l "$archive_dir/cli-proxy-api" | grep -q 'Requesting program interpreter'; then
+          interp="$(readelf -l "$archive_dir/cli-proxy-api" | sed -n 's/.*\[Requesting program interpreter: \(.*\)\]/\1/p')"
+          if [[ -n "$interp" && "$interp" != "/system/bin/linker64" ]]; then
             readelf -l "$archive_dir/cli-proxy-api" >&2
-            echo "no-plugin android binary must not require a dynamic interpreter" >&2
+            echo "unexpected android program interpreter: $interp" >&2
+            exit 1
+          fi
+          if readelf -d "$archive_dir/cli-proxy-api" 2>/dev/null | grep -q '(NEEDED)'; then
+            readelf -d "$archive_dir/cli-proxy-api" >&2
+            echo "no-plugin android binary must not have NEEDED shared library dependencies" >&2
             exit 1
           fi
 

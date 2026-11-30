@@ -55,8 +55,14 @@ jobs:
               exit 1
               ;;
           esac
-          if readelf -l dist/android-arm64/cli-proxy-api | grep -E '\[Requesting program interpreter:'; then
-            echo "dynamic interpreter present; expected static binary" >&2
+          interp="$(readelf -l dist/android-arm64/cli-proxy-api | sed -n 's/.*\[Requesting program interpreter: \(.*\)\]/\1/p')"
+          if [[ -n "$interp" && "$interp" != "/system/bin/linker64" ]]; then
+            echo "unexpected program interpreter: $interp" >&2
+            exit 1
+          fi
+          if readelf -d dist/android-arm64/cli-proxy-api 2>/dev/null | grep -q '(NEEDED)'; then
+            readelf -d dist/android-arm64/cli-proxy-api >&2
+            echo "unexpected dynamic library dependency in CGO_ENABLED=0 binary" >&2
             exit 1
           fi
 
