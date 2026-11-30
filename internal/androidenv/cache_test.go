@@ -100,3 +100,40 @@ func TestNameserverCacheSplitsResolvAndGetpropTTLs(t *testing.T) {
 		t.Fatalf("servers = %v, want %v", got, want)
 	}
 }
+
+func TestNameserverCacheInvalidatesOnInterfaceChange(t *testing.T) {
+	t.Parallel()
+
+	now := time.Unix(2000, 0)
+	fp := "10.0.0.2/24"
+	resolvCalls := 0
+	getpropCalls := 0
+
+	c := newNameserverCache(
+		func() []string {
+			resolvCalls++
+			return []string{"10.0.0.1:53"}
+		},
+		func() []string {
+			getpropCalls++
+			return []string{"192.0.2.1:53"}
+		},
+		[]string{"1.1.1.1:53"},
+	)
+	c.now = func() time.Time { return now }
+	c.ifaceFingerprint = func() string { return fp }
+
+	c.refreshIfExpired()
+	now = now.Add(5 * time.Second)
+	c.refreshIfExpired()
+	if resolvCalls != 1 || getpropCalls != 1 {
+		t.Fatalf("same interface calls = (%d,%d), want (1,1)", resolvCalls, getpropCalls)
+	}
+
+	fp = "172.16.0.2/16"
+	now = now.Add(1 * time.Second)
+	c.refreshIfExpired()
+	if resolvCalls != 2 || getpropCalls != 2 {
+		t.Fatalf("after interface change calls = (%d,%d), want (2,2)", resolvCalls, getpropCalls)
+	}
+}

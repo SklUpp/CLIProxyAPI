@@ -3,6 +3,8 @@ package androidenv
 import (
 	"context"
 	"net"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -13,28 +15,44 @@ const (
 )
 
 type nameserverCache struct {
-	mu             sync.Mutex
-	resolvExpiry   time.Time
-	getpropExpiry  time.Time
-	resolvServers  []string
-	getpropServers []string
-	fallback       []string
-	readResolv     func() []string
-	readGetprop    func() []string
-	now            func() time.Time
-	dialer         *failoverDialer
+	mu               sync.Mutex
+	resolvExpiry     time.Time
+	getpropExpiry    time.Time
+	resolvServers    []string
+	getpropServers   []string
+	fallback         []string
+	readResolv       func() []string
+	readGetprop      func() []string
+	ifaceFingerprint func() string
+	lastIfaceFP      string
+	now              func() time.Time
+	dialer           *failoverDialer
 }
 
 func newNameserverCache(readResolv, readGetprop func() []string, fallback []string) *nameserverCache {
 	c := &nameserverCache{
-		fallback:    append([]string(nil), fallback...),
-		readResolv:  readResolv,
-		readGetprop: readGetprop,
-		now:         time.Now,
-		dialer:      newFailoverDialer(nil, nil),
+		fallback:         append([]string(nil), fallback...),
+		readResolv:       readResolv,
+		readGetprop:      readGetprop,
+		ifaceFingerprint: defaultIfaceFingerprint,
+		now:              time.Now,
+		dialer:           newFailoverDialer(fallback, nil),
 	}
 	c.dialer.onFail = c.invalidateGetprop
 	return c
+}
+
+func defaultIfaceFingerprint() string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil || len(addrs) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(addrs))
+	for _, addr := range addrs {
+		parts = append(parts, addr.String())
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, ",")
 }
 
 func (c *nameserverCache) invalidateGetprop() {
@@ -55,6 +73,15 @@ func (c *nameserverCache) refreshIfExpired() {
 	now := c.now()
 	changed := false
 
+	if c.ifaceFingerprint != nil {
+		if fp := c.ifaceFingerprint(); fp != "" {
+			if c.lastIfaceFP != "" && fp != c.lastIfaceFP {
+				c.resolvExpiry = time.Time{}
+				c.getpropExpiry = time.Time{}
+			}
+			c.lastIfaceFP = fp
+		}
+	}
 	if c.resolvExpiry.IsZero() || !now.Before(c.resolvExpiry) {
 		if c.readResolv != nil {
 			c.resolvServers = c.readResolv()

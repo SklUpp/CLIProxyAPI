@@ -25,8 +25,8 @@ jobs:
       - name: Refresh models catalog
         run: bash .github/scripts/refresh-model-catalogs.sh
 
-      - name: Test androidenv, browser, and pluginhost
-        run: go test ./internal/androidenv/... ./internal/browser/... ./internal/pluginhost/...
+      - name: Test androidenv, browser, config, and pluginhost
+        run: go test ./internal/androidenv/... ./internal/browser/... ./internal/config/... ./internal/pluginhost/...
 
       - name: Resolve Android NDK clang
         run: |
@@ -47,8 +47,8 @@ jobs:
           GOARCH: arm64
           CGO_ENABLED: "1"
         run: |
-          CC="$ANDROID_CC" go vet ./cmd/server ./internal/androidenv/... ./internal/browser/... ./internal/tui/...
-          CC="$ANDROID_CC" go vet -tests=false ./internal/pluginhost/...
+          CC="$ANDROID_CC" go vet ./cmd/server ./internal/androidenv/... ./internal/browser/... ./internal/config/... ./internal/tui/...
+          CC="$ANDROID_CC" go vet -copylocks=false ./internal/pluginhost/...
 
       - name: Build Android arm64 binary (CGO plugins enabled)
         run: |

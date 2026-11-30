@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 )
@@ -95,8 +96,13 @@ func createConfigFile(location configFileLocation, data []byte) (err error) {
 	if err != nil {
 		return err
 	}
+	removeTemp := true
 	defer func() {
-		err = errors.Join(err, file.Close(), location.remove(name))
+		var errRemove error
+		if removeTemp {
+			errRemove = location.remove(name)
+		}
+		err = errors.Join(err, file.Close(), errRemove)
 	}()
 	if errLock := lockConfigFile(file, true); errLock != nil {
 		return fmt.Errorf("lock new config file: %w", errLock)
@@ -110,6 +116,9 @@ func createConfigFile(location configFileLocation, data []byte) (err error) {
 			return fmt.Errorf("%w: %w", ErrConfigFileChanged, errLink)
 		}
 		return errLink
+	}
+	if runtime.GOOS == "android" {
+		removeTemp = false
 	}
 	return nil
 }
@@ -273,6 +282,25 @@ func (l configFileLocation) createTemp() (*os.File, string, error) {
 }
 
 func (l configFileLocation) link(name string) error {
+	if runtime.GOOS == "android" {
+		if l.root == nil {
+			if _, errStat := os.Lstat(l.path); errStat == nil {
+				return os.ErrExist
+			} else if !errors.Is(errStat, os.ErrNotExist) {
+				return errStat
+			}
+			return os.Rename(name, l.path)
+		}
+		if errParents := l.parents(false); errParents != nil {
+			return errParents
+		}
+		if _, errStat := l.root.Lstat(l.path); errStat == nil {
+			return os.ErrExist
+		} else if !errors.Is(errStat, os.ErrNotExist) {
+			return errStat
+		}
+		return l.root.Rename(name, l.path)
+	}
 	if l.root == nil {
 		return os.Link(name, l.path)
 	}
