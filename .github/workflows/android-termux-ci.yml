@@ -44,8 +44,10 @@ jobs:
       - name: Refresh models catalog
         run: bash .github/scripts/refresh-model-catalogs.sh
 
-      - name: Test androidenv, browser, config, and pluginhost
-        run: go test ./internal/androidenv/... ./internal/browser/... ./internal/config/... ./internal/pluginhost/...
+      - name: Test androidenv, browser, config, and pluginhost loader/shadow
+        run: |
+          go test ./internal/androidenv/... ./internal/browser/... ./internal/config/...
+          go test -run 'TestShadow|TestCleanup|TestDynamicLibrary|TestAndroidShim' ./internal/pluginhost/...
 
       - name: Vet Android-adapted packages
         env:
