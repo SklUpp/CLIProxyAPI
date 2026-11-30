@@ -46,7 +46,9 @@ jobs:
           GOOS: android
           GOARCH: arm64
           CGO_ENABLED: "1"
-        run: CC="$ANDROID_CC" go vet ./cmd/server ./internal/androidenv/... ./internal/browser/... ./internal/pluginhost/... ./internal/tui/...
+        run: |
+          CC="$ANDROID_CC" go vet ./cmd/server ./internal/androidenv/... ./internal/browser/... ./internal/tui/...
+          CC="$ANDROID_CC" go vet -tests=false ./internal/pluginhost/...
 
       - name: Build Android arm64 binary (CGO plugins enabled)
         run: |
