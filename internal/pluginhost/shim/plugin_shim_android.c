@@ -9,9 +9,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/prctl.h>
-#include <sys/socket.h>
-#include <time.h>
+ #include <sys/prctl.h>
+ #include <sys/socket.h>
+ #include <sys/uio.h>
+ #include <time.h>
 #include <unistd.h>
 
 #define CLIPROXY_ABI_VERSION 1U
@@ -175,51 +176,77 @@ static int read_exact(int fd, uint8_t* buf, size_t n) {
 	return 0;
 }
 
-static int write_exact(int fd, const uint8_t* buf, size_t n) {
-	size_t off = 0;
-	while (off < n) {
-		ssize_t w = send(fd, buf + off, n - off, MSG_NOSIGNAL);
-		if (w < 0) {
-			if (errno == EINTR) {
-				continue;
-			}
-			return -1;
-		}
-		if (w == 0) {
-			return -1;
-		}
-		off += (size_t)w;
-	}
-	return 0;
-}
+ static int writev_exact(int fd, struct iovec* iov, int iovcnt) {
+ 	int idx = 0;
+ 	while (idx < iovcnt) {
+ 		if (iov[idx].iov_len == 0) {
+ 			idx++;
+ 			continue;
+ 		}
+ 		struct msghdr msg;
+ 		memset(&msg, 0, sizeof(msg));
+ 		msg.msg_iov = &iov[idx];
+ 		msg.msg_iovlen = (size_t)(iovcnt - idx);
+ 		ssize_t w = sendmsg(fd, &msg, MSG_NOSIGNAL);
+ 		if (w < 0) {
+ 			if (errno == EINTR) {
+ 				continue;
+ 			}
+ 			return -1;
+ 		}
+ 		if (w == 0) {
+ 			return -1;
+ 		}
+ 		size_t rem = (size_t)w;
+ 		while (idx < iovcnt && rem >= iov[idx].iov_len) {
+ 			rem -= iov[idx].iov_len;
+ 			idx++;
+ 		}
+ 		if (idx < iovcnt && rem > 0) {
+ 			iov[idx].iov_base = (uint8_t*)iov[idx].iov_base + rem;
+ 			iov[idx].iov_len -= rem;
+ 		}
+ 	}
+ 	return 0;
+ }
 
-static int send_frame(
-	uint32_t kind,
-	int32_t rc,
-	uint64_t id,
-	const char* method,
-	uint32_t method_len,
-	const uint8_t* payload,
-	uint32_t payload_len
-) {
-	uint8_t hdr[HEADER_SIZE];
-	put_u32(hdr + 0, kind);
-	put_i32(hdr + 4, rc);
-	put_u64(hdr + 8, id);
-	put_u32(hdr + 16, method_len);
-	put_u32(hdr + 20, payload_len);
+ static int send_frame(
+ 	uint32_t kind,
+ 	int32_t rc,
+ 	uint64_t id,
+ 	const char* method,
+ 	uint32_t method_len,
+ 	const uint8_t* payload,
+ 	uint32_t payload_len
+ ) {
+ 	uint8_t hdr[HEADER_SIZE];
+ 	put_u32(hdr + 0, kind);
+ 	put_i32(hdr + 4, rc);
+ 	put_u64(hdr + 8, id);
+ 	put_u32(hdr + 16, method_len);
+ 	put_u32(hdr + 20, payload_len);
 
-	pthread_mutex_lock(&g_write_mu);
-	int res = write_exact(g_sock_fd, hdr, HEADER_SIZE);
-	if (res == 0 && method_len > 0 && method != NULL) {
-		res = write_exact(g_sock_fd, (const uint8_t*)method, method_len);
-	}
-	if (res == 0 && payload_len > 0 && payload != NULL) {
-		res = write_exact(g_sock_fd, payload, payload_len);
-	}
-	pthread_mutex_unlock(&g_write_mu);
-	return res;
-}
+ 	struct iovec iov[3];
+ 	int iovcnt = 0;
+ 	iov[iovcnt].iov_base = hdr;
+ 	iov[iovcnt].iov_len = HEADER_SIZE;
+ 	iovcnt++;
+ 	if (method_len > 0 && method != NULL) {
+ 		iov[iovcnt].iov_base = (void*)method;
+ 		iov[iovcnt].iov_len = method_len;
+ 		iovcnt++;
+ 	}
+ 	if (payload_len > 0 && payload != NULL) {
+ 		iov[iovcnt].iov_base = (void*)payload;
+ 		iov[iovcnt].iov_len = payload_len;
+ 		iovcnt++;
+ 	}
+
+ 	pthread_mutex_lock(&g_write_mu);
+ 	int res = writev_exact(g_sock_fd, iov, iovcnt);
+ 	pthread_mutex_unlock(&g_write_mu);
+ 	return res;
+ }
 
 static int shim_host_call(
 	void* host_ctx,
@@ -309,35 +336,28 @@ static void* plugin_call_worker(void* arg) {
 	cliproxy_buffer resp = {NULL, 0};
 	int rc = g_plugin_api.call(task->method, task->payload, (size_t)task->payload_len, &resp);
 
-	uint8_t* out_copy = NULL;
-	uint32_t out_len = 0;
-	if (resp.ptr != NULL && resp.len > MAX_PAYLOAD_LEN) {
-		rc = 1;
-		static const char over_msg[] = "plugin response exceeds maximum frame size";
-		(void)send_frame(MSG_PLUGIN_CALL_RESP, (int32_t)rc, task->id, NULL, 0,
-		                 (const uint8_t*)over_msg, (uint32_t)(sizeof(over_msg) - 1));
-	} else {
-		if (resp.ptr != NULL && resp.len > 0 && resp.len <= MAX_PAYLOAD_LEN) {
-			out_len = (uint32_t)resp.len;
-			out_copy = (uint8_t*)malloc(out_len);
-			if (out_copy != NULL) {
-				memcpy(out_copy, resp.ptr, out_len);
-			} else {
-				out_len = 0;
-				rc = 1;
-			}
-		}
-		(void)send_frame(MSG_PLUGIN_CALL_RESP, (int32_t)rc, task->id, NULL, 0, out_copy, out_len);
-	}
-	if (resp.ptr != NULL && g_plugin_api.free_buffer != NULL) {
-		g_plugin_api.free_buffer(resp.ptr, resp.len);
-	}
+ 	if (resp.ptr != NULL && resp.len > MAX_PAYLOAD_LEN) {
+ 		rc = 1;
+ 		static const char over_msg[] = "plugin response exceeds maximum frame size";
+ 		(void)send_frame(MSG_PLUGIN_CALL_RESP, (int32_t)rc, task->id, NULL, 0,
+ 		                 (const uint8_t*)over_msg, (uint32_t)(sizeof(over_msg) - 1));
+ 	} else {
+ 		const uint8_t* out_ptr = NULL;
+ 		uint32_t out_len = 0;
+ 		if (resp.ptr != NULL && resp.len > 0) {
+ 			out_ptr = (const uint8_t*)resp.ptr;
+ 			out_len = (uint32_t)resp.len;
+ 		}
+ 		(void)send_frame(MSG_PLUGIN_CALL_RESP, (int32_t)rc, task->id, NULL, 0, out_ptr, out_len);
+ 	}
+ 	if (resp.ptr != NULL && g_plugin_api.free_buffer != NULL) {
+ 		g_plugin_api.free_buffer(resp.ptr, resp.len);
+ 	}
 
-	free(out_copy);
-	free(task->method);
-	free(task->payload);
-	free(task);
-	calls_end();
+ 	free(task->method);
+ 	free(task->payload);
+ 	free(task);
+ 	calls_end();
 	return NULL;
 }
 

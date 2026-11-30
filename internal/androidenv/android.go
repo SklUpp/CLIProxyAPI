@@ -8,15 +8,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	termuxResolvConf = "/data/data/com.termux/files/usr/etc/resolv.conf"
-	systemResolvConf = "/etc/resolv.conf"
-	getpropTimeout   = 500 * time.Millisecond
+	termuxResolvConf     = "/data/data/com.termux/files/usr/etc/resolv.conf"
+	systemResolvConf     = "/etc/resolv.conf"
+	getpropTimeout       = 500 * time.Millisecond
+	androidMaxProcs      = 4
+	androidMemLimitBytes = 192 << 20
+	androidGCPercent     = 75
 )
 
 var (
@@ -56,10 +62,11 @@ func configureAndroid() {
 		}
 	}
 
+	configureRuntimeTuning()
+
 	if _, err := os.Stat(systemResolvConf); !os.IsNotExist(err) {
 		return
 	}
-
 	dnsCache = newNameserverCache(
 		func() []string { return readResolvNameservers(prefix) },
 		readGetpropNameservers,
@@ -70,6 +77,70 @@ func configureAndroid() {
 	net.DefaultResolver.Dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return dnsCache.dial(ctx, network)
 	}
+}
+func configureRuntimeTuning() {
+	if v := strings.TrimSpace(os.Getenv("GOMAXPROCS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			runtime.GOMAXPROCS(n)
+		}
+	} else if runtime.GOMAXPROCS(0) > androidMaxProcs {
+		runtime.GOMAXPROCS(androidMaxProcs)
+	}
+
+	if v := strings.TrimSpace(os.Getenv("GOMEMLIMIT")); v != "" {
+		if limit, ok := parseGoMemLimit(v); ok {
+			debug.SetMemoryLimit(limit)
+		}
+	} else {
+		debug.SetMemoryLimit(androidMemLimitBytes)
+	}
+
+	if v := strings.TrimSpace(os.Getenv("GOGC")); v != "" {
+		if strings.EqualFold(v, "off") {
+			debug.SetGCPercent(-1)
+		} else if pct, err := strconv.Atoi(v); err == nil {
+			debug.SetGCPercent(pct)
+		}
+	} else {
+		debug.SetGCPercent(androidGCPercent)
+	}
+}
+
+func parseGoMemLimit(raw string) (int64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == 0 {
+		return 0, false
+	}
+	val, err := strconv.ParseInt(s[:i], 10, 64)
+	if err != nil || val < 0 {
+		return 0, false
+	}
+	var mult int64
+	switch s[i:] {
+	case "", "B":
+		mult = 1
+	case "KiB":
+		mult = 1 << 10
+	case "MiB":
+		mult = 1 << 20
+	case "GiB":
+		mult = 1 << 30
+	case "TiB":
+		mult = 1 << 40
+	default:
+		return 0, false
+	}
+	if val > (1<<63-1)/mult {
+		return 0, false
+	}
+	return val * mult, true
 }
 
 func readResolvNameservers(prefix string) []string {

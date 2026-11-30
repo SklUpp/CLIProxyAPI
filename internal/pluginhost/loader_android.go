@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -282,10 +283,10 @@ func startAndroidShimClient(
 
 	stderrBuf := newAndroidLimitedBuffer(androidShimMaxStderrBytes)
 	cmd := exec.Command(shimPath, loadPath, "3")
+	cmd.Env = androidShimEnv(os.Environ())
 	cmd.Stdout = devNull
 	cmd.Stderr = stderrBuf
 	cmd.ExtraFiles = []*os.File{childFile}
-
 	instance := &hostCallbackInstance{}
 	if host != nil {
 		host.registerHostCallbackInstance(file.ID, instance)
@@ -517,6 +518,41 @@ func (c *androidShimClient) Shutdown() {
 	})
 }
 
+func androidShimEnv(base []string) []string {
+	maxProcs := "4"
+	if override := strings.TrimSpace(os.Getenv("CLIPROXY_PLUGIN_GOMAXPROCS")); override != "" {
+		maxProcs = override
+	} else if cur := strings.TrimSpace(os.Getenv("GOMAXPROCS")); cur != "" {
+		if n, errParse := strconv.Atoi(cur); errParse == nil && n > 0 && n <= 4 {
+			maxProcs = cur
+		}
+	}
+	memLimit := "64MiB"
+	if override := strings.TrimSpace(os.Getenv("CLIPROXY_PLUGIN_GOMEMLIMIT")); override != "" {
+		memLimit = override
+	}
+	gogc := "75"
+	if override := strings.TrimSpace(os.Getenv("CLIPROXY_PLUGIN_GOGC")); override != "" {
+		gogc = override
+	}
+
+	out := make([]string, 0, len(base)+3)
+	for _, kv := range base {
+		if strings.HasPrefix(kv, "GOMAXPROCS=") ||
+			strings.HasPrefix(kv, "GOMEMLIMIT=") ||
+			strings.HasPrefix(kv, "GOGC=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	out = append(out,
+		"GOMAXPROCS="+maxProcs,
+		"GOMEMLIMIT="+memLimit,
+		"GOGC="+gogc,
+	)
+	return out
+}
+
 func (c *androidShimClient) writeFrame(kind uint32, rc int32, id uint64, method string, payload []byte) error {
 	var hdr [androidShimHeaderSize]byte
 	binary.LittleEndian.PutUint32(hdr[0:4], kind)
@@ -531,32 +567,22 @@ func (c *androidShimClient) writeFrame(kind uint32, rc int32, id uint64, method 
 	if c.conn == nil {
 		return errors.New("plugin shim connection closed")
 	}
-	if errWrite := writeFullConn(c.conn, hdr[:]); errWrite != nil {
-		return errWrite
-	}
+	bufs := make(net.Buffers, 0, 3)
+	bufs = append(bufs, hdr[:])
 	if len(method) > 0 {
-		if errMethod := writeFullConn(c.conn, []byte(method)); errMethod != nil {
-			return errMethod
-		}
+		bufs = append(bufs, []byte(method))
 	}
 	if len(payload) > 0 {
-		if errPayload := writeFullConn(c.conn, payload); errPayload != nil {
-			return errPayload
-		}
+		bufs = append(bufs, payload)
 	}
-	return nil
-}
-
-func writeFullConn(conn net.Conn, data []byte) error {
-	for len(data) > 0 {
-		n, errWrite := conn.Write(data)
+	for len(bufs) > 0 {
+		n, errWrite := bufs.WriteTo(c.conn)
 		if errWrite != nil {
 			return errWrite
 		}
 		if n == 0 {
 			return io.ErrShortWrite
 		}
-		data = data[n:]
 	}
 	return nil
 }

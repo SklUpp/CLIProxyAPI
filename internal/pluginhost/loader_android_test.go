@@ -392,3 +392,37 @@ func TestAndroidShimOversizedAndCanceledCallSafety(t *testing.T) {
 		t.Fatalf("Call() after Shutdown = %q, want error", respAfter)
 	}
 }
+
+func TestAndroidShimEnvDefaultsAndOverrides(t *testing.T) {
+	t.Setenv("GOMAXPROCS", "8")
+	t.Setenv("GOMEMLIMIT", "192MiB")
+	t.Setenv("GOGC", "100")
+	t.Setenv("CLIPROXY_PLUGIN_GOMAXPROCS", "")
+	t.Setenv("CLIPROXY_PLUGIN_GOMEMLIMIT", "")
+	t.Setenv("CLIPROXY_PLUGIN_GOGC", "")
+
+	env := androidShimEnv([]string{"PATH=/usr/bin", "GOMAXPROCS=8", "GOMEMLIMIT=192MiB", "GOGC=100"})
+	got := make(map[string]string, len(env))
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			got[k] = v
+		}
+	}
+	if got["GOMAXPROCS"] != "4" || got["GOMEMLIMIT"] != "64MiB" || got["GOGC"] != "75" {
+		t.Fatalf("unexpected default shim env: %v", got)
+	}
+
+	t.Setenv("CLIPROXY_PLUGIN_GOMAXPROCS", "2")
+	t.Setenv("CLIPROXY_PLUGIN_GOMEMLIMIT", "96MiB")
+	t.Setenv("CLIPROXY_PLUGIN_GOGC", "50")
+	envOverride := androidShimEnv([]string{"PATH=/usr/bin"})
+	gotOverride := make(map[string]string, len(envOverride))
+	for _, kv := range envOverride {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			gotOverride[k] = v
+		}
+	}
+	if gotOverride["GOMAXPROCS"] != "2" || gotOverride["GOMEMLIMIT"] != "96MiB" || gotOverride["GOGC"] != "50" {
+		t.Fatalf("unexpected override shim env: %v", gotOverride)
+	}
+}
