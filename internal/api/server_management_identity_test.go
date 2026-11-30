@@ -163,3 +163,32 @@ func TestManagementServerIDConfigWrites(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalManagementPasswordSurvivesReloadWithoutConfigSecret(t *testing.T) {
+	t.Setenv("MANAGEMENT_PASSWORD", "")
+	s := newTestServerWithOptions(t, WithLocalManagementPassword("local-only"))
+	cfg := s.cfg.CloneForRuntime()
+	cfg.ServerID = testServerID
+	cfg.RemoteManagement.SecretKey = ""
+	s.UpdateClients(cfg)
+
+	for _, path := range []string{"/v8/management/server/server-id", "/v0/management/config"} {
+		req := httptest.NewRequest("GET", path, nil)
+		req.RemoteAddr = "127.0.0.1:9000"
+		req.Header.Set("Authorization", "Bearer local-only")
+		resp := httptest.NewRecorder()
+		s.engine.ServeHTTP(resp, req)
+		if resp.Code != 200 {
+			t.Fatalf("GET %s after reload status = %d, want 200; body=%s", path, resp.Code, resp.Body.String())
+		}
+	}
+
+	badReq := httptest.NewRequest("GET", "/v8/management/server/server-id", nil)
+	badReq.RemoteAddr = "127.0.0.1:9000"
+	badReq.Header.Set("Authorization", "Bearer wrong")
+	badResp := httptest.NewRecorder()
+	s.engine.ServeHTTP(badResp, badReq)
+	if badResp.Code != 401 {
+		t.Fatalf("GET /v8/management/server/server-id wrong key status = %d, want 401", badResp.Code)
+	}
+}

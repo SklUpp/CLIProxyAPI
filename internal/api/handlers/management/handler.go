@@ -470,7 +470,8 @@ func (h *Handler) authenticateManagementKey(cfg managementAuthConfig, clientIP s
 		h.attemptsMu.Unlock()
 	}
 
-	if secretHash == "" && envSecret == "" {
+	hasLocalPassword := localClient && h.localPassword != ""
+	if secretHash == "" && envSecret == "" && !hasLocalPassword {
 		return false, http.StatusForbidden, "remote management key not set"
 	}
 

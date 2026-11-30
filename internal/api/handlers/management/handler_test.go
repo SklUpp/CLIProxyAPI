@@ -487,3 +487,21 @@ func BenchmarkAuthenticateManagementKey_Cached(b *testing.B) {
 		}
 	}
 }
+
+func TestAuthenticateManagementKey_AllowsLocalPasswordWithoutConfigSecret(t *testing.T) {
+	h := &Handler{
+		cfg:            &config.Config{},
+		failedAttempts: make(map[string]*attemptInfo),
+		localPassword:  "local-only",
+	}
+
+	if allowed, statusCode, errMsg := h.AuthenticateManagementKey("127.0.0.1", true, "local-only"); !allowed || statusCode != 0 || errMsg != "" {
+		t.Fatalf("localhost valid localPassword = (%v, %d, %q), want (true, 0, \"\")", allowed, statusCode, errMsg)
+	}
+	if allowed, statusCode, _ := h.AuthenticateManagementKey("127.0.0.1", true, "wrong"); allowed || statusCode != http.StatusUnauthorized {
+		t.Fatalf("localhost wrong password = (%v, %d), want (false, 401)", allowed, statusCode)
+	}
+	if allowed, statusCode, _ := h.AuthenticateManagementKey("192.0.2.2", false, "local-only"); allowed || statusCode != http.StatusForbidden {
+		t.Fatalf("remote request with localPassword = (%v, %d), want (false, 403)", allowed, statusCode)
+	}
+}

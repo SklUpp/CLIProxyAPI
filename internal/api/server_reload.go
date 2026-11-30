@@ -152,6 +152,9 @@ func (s *Server) UpdateClientsContext(ctx context.Context, cfg *config.Config) b
 		} else {
 			s.managementRoutesEnabled.Store(true)
 		}
+	} else if s.localPassword != "" {
+		s.registerManagementRoutes()
+		s.managementRoutesEnabled.Store(true)
 	} else {
 		switch {
 		case prevSecretEmpty && !newSecretEmpty:
