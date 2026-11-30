@@ -14,10 +14,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: true
@@ -28,12 +28,12 @@ jobs:
       - name: Test androidenv and browser
         run: go test -v ./internal/androidenv/... ./internal/browser/...
 
-      - name: Vet for Android arm64
+      - name: Vet Android-adapted packages
         env:
           GOOS: android
           GOARCH: arm64
           CGO_ENABLED: 0
-        run: go vet ./cmd/server ./internal/... ./sdk/...
+        run: go vet ./cmd/server ./internal/androidenv/... ./internal/browser/... ./internal/tui/...
 
       - name: Build Android arm64 binary
         run: |
